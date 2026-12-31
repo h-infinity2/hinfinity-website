@@ -41,10 +41,14 @@ function createFbq(): Fbq {
 export function MetaPixel() {
   const pathname = usePathname();
   const firstPage = useRef(true);
-  const isOnboarding = pathname === "/participant-onboarding" || pathname.startsWith("/participant-onboarding/");
+  const isPrivateForm =
+    pathname === "/participant-onboarding" ||
+    pathname.startsWith("/participant-onboarding/") ||
+    pathname === "/final-pitching" ||
+    pathname.startsWith("/final-pitching/");
 
   useEffect(() => {
-    if (isOnboarding) return;
+    if (isPrivateForm) return;
     if (!window.fbq) {
       const fbq = createFbq();
 
@@ -62,7 +66,7 @@ export function MetaPixel() {
 
     window.fbq?.("init", PIXEL_ID);
     window.fbq?.("track", "PageView");
-  }, [isOnboarding]);
+  }, [isPrivateForm]);
 
   useEffect(() => {
     if (firstPage.current) {
@@ -70,10 +74,10 @@ export function MetaPixel() {
       return;
     }
 
-    if (!isOnboarding) window.fbq?.("track", "PageView");
-  }, [pathname, isOnboarding]);
+    if (!isPrivateForm) window.fbq?.("track", "PageView");
+  }, [pathname, isPrivateForm]);
 
-  if (isOnboarding) return null;
+  if (isPrivateForm) return null;
 
   return (
     <noscript>
