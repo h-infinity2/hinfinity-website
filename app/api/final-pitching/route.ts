@@ -323,19 +323,32 @@ async function findOrCreateReportContainer(reportPageId: string): Promise<string
   return createdId;
 }
 
+const COMMITTEE_GROUP = "Committee (Testing)";
+
 async function syncResultReport(dataSourceId: string, deadlineIso: string, updatedAtIso: string) {
   const reportPageId = process.env.FINAL_PITCHING_REPORT_PAGE_ID?.trim();
   if (!reportPageId) return;
 
   const rows = await listAllFellowRows(dataSourceId);
-  const totalFellows = rows.length;
-  const respondedRows = rows.filter((row) => {
+  const fellowRows = rows.filter(
+    (row) => (row.properties?.["Group"]?.select?.name || "") !== COMMITTEE_GROUP
+  );
+  const committeeRows = rows.filter(
+    (row) => (row.properties?.["Group"]?.select?.name || "") === COMMITTEE_GROUP
+  );
+
+  const totalFellows = fellowRows.length;
+  const respondedRows = fellowRows.filter((row) => {
     const status = row.properties?.["Response Status"]?.select?.name || "Pending";
     return status !== "Pending";
   });
-  const pendingRows = rows.filter((row) => {
+  const pendingRows = fellowRows.filter((row) => {
     const status = row.properties?.["Response Status"]?.select?.name || "Pending";
     return status === "Pending";
+  });
+  const committeeRespondedRows = committeeRows.filter((row) => {
+    const status = row.properties?.["Response Status"]?.select?.name || "Pending";
+    return status !== "Pending";
   });
   const noneAvailableRows = respondedRows.filter(
     (row) => row.properties?.["None Available"]?.checkbox === true
@@ -447,6 +460,22 @@ async function syncResultReport(dataSourceId: string, deadlineIso: string, updat
           )
         )
       : [paragraph("暫無特別備註或「全部未能出席」申報。")]),
+    heading3("🧪 Committee 測試／回覆紀錄（不計入正式 27 人統計）"),
+    ...(committeeRespondedRows.length > 0
+      ? committeeRespondedRows.map((row) => {
+          const status = row.properties?.["Response Status"]?.select?.name || "Pending";
+          const avail = (row.properties?.["Available Slots"]?.multi_select || []).map((o) => o.name || "").filter(Boolean);
+          const pref = (row.properties?.["Preferred Slots"]?.multi_select || []).map((o) => o.name || "").filter(Boolean);
+          const note = readTextProp(row.properties?.["Notes"]);
+          const parts = [
+            `狀態：${status}`,
+            avail.length > 0 ? `可出席：${avail.join("、")}` : "可出席：無",
+            pref.length > 0 ? `⭐首選：${pref.join("、")}` : "",
+            note ? `備註：${note}` : "",
+          ].filter(Boolean);
+          return bulletItem(`${shortDisplayName(row)}｜${parts.join("｜")}`);
+        })
+      : [paragraph("尚無 Committee 測試紀錄。")]),
   ];
 
   await notionJson(`/blocks/${containerId}/children`, {

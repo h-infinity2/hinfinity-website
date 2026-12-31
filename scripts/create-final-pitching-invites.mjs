@@ -28,7 +28,9 @@ function getArgValue(flag) {
   return process.argv[idx + 1] || null;
 }
 
+const COMMITTEE_GROUP = "Committee (Testing)";
 const sendEmails = process.argv.includes("--send-emails");
+const includeCommittee = process.argv.includes("--include-committee");
 const rosterPath = getArgValue("--roster");
 const outPath = getArgValue("--out");
 const expiryDate = getArgValue("--expiry") || "2027-03-31";
@@ -249,11 +251,17 @@ function buildWhatsAppMessage(fellow, link, displayDeadline) {
 }
 
 async function main() {
-  const fellows = rosterPath
+  const allFellows = rosterPath
     ? await loadRosterFromFile(rosterPath)
     : await fetchAllFellows(await resolveDataSourceId());
+  const fellows = includeCommittee
+    ? allFellows
+    : allFellows.filter((f) => f.group !== COMMITTEE_GROUP);
+  const skippedCommittee = allFellows.length - fellows.length;
   console.log(
-    `Loaded ${fellows.length} fellows from ${rosterPath ? `roster file (${rosterPath})` : "Notion API"} (mode: ${sendEmails ? "SEND EMAILS" : "DRY-RUN"}).`
+    `Loaded ${fellows.length} fellows from ${rosterPath ? `roster file (${rosterPath})` : "Notion API"}` +
+      (skippedCommittee > 0 ? ` (skipped ${skippedCommittee} ${COMMITTEE_GROUP}; pass --include-committee to include)` : "") +
+      ` (mode: ${sendEmails ? "SEND EMAILS" : "DRY-RUN"}).`
   );
 
   const displayDeadline = formatHKT(deadlineText);
