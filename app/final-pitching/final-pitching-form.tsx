@@ -374,13 +374,13 @@ export function FinalPitchingForm() {
       <header className={styles.hero}>
         <span className={styles.kicker}>H INFINITY / COHORT 02 / FINAL PITCHING</span>
         <h1>
-          三月週末，
+          Final Pitching 日期協調，
           <br />
-          <strong>邊幾節你方便 Pitch？</strong>
+          <strong>請選擇你的可出席時段。</strong>
         </h1>
         <p>
-          請揀選全部你可以出席嘅時段（共 16 節）。如果某幾節時間最理想，可以額外撳
-          <strong>「⭐ 最優先」</strong>幫我哋更快夾好全員最佳時間。
+          請勾選你在 2027 年 3 月四個週末所有可出席的時段（共 16 節）。如有較理想的時段，請同時標記
+          <strong>「⭐ 最優先」</strong>，以便團隊協調最終安排。
         </p>
 
         <div className={styles.heroMeta}>
