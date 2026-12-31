@@ -21,7 +21,7 @@
 - 以下變數沿用現有網站設定：`NOTION_API_KEY`、`RESEND_API_KEY`、`APPLICATION_CONFIRMATION_FROM`。
 
 ## 3. Notion 權限檢查（必做一次）
-請在 Notion 打開 `Final Pitching｜Availability & Result Report`，點擊右上角 **`...` → Connections → Add connection**，加入網站使用的 **`H Infinity Website Applications`** integration（確保它可讀寫該頁與內嵌資料庫）。
+請在 Notion 打開 `Final Pitching｜Availability & Result Report`，點擊右上角 **`...` → Connections → Add connection**，加入網站使用的 **`H Infinity`** integration（Created by Kelvin LO，確保它可讀寫該頁與內嵌資料庫）。
 
 ## 4. 預覽與安全隔離
 - 表單路由：`/final-pitching`（已設 `robots: noindex, nofollow`、`app/robots.ts` disallow、停用 `MetaPixel`）
@@ -33,15 +33,23 @@
 **注意**：本 Repo 為公開倉庫，腳本不會儲存任何參加者個資，執行時會從 Notion 即時讀取。
 
 ### Dry-run 輸出到本地檔案（推薦先檢查）
-```bash
-vercel env pull .env.final-pitching.local --scope h-infinity-website --project hinfinity-website --environment=production
-set -a && source .env.final-pitching.local && set +a
-node scripts/create-final-pitching-invites.mjs --out /tmp/final-pitching-invites.md
-```
+> **提示**：`vercel env pull` 會將 `Secret` 類型變數（例如 `NOTION_API_KEY`、`RESEND_API_KEY`）下載為 `"[SENSITIVE]"` 佔位符，只有 `Config` 類型的 `PARTICIPANT_ONBOARDING_SIGNING_SECRET` 會是真實值。
+> - **方式 A（推薦，無需本機貼 Notion token）**：直接傳入從 Notion 匯出的 roster JSON：
+>   ```bash
+>   vercel env pull /tmp/.env.final-pitching --scope h-infinity-website --project hinfinity-website --environment=production
+>   set -a && source /tmp/.env.final-pitching && set +a
+>   node scripts/create-final-pitching-invites.mjs --roster /tmp/final-pitching-roster.json --out /tmp/final-pitching-invites.md
+>   ```
+> - **方式 B（從 Notion API 即時讀取）**：請先於本機 shell 設定真實的 `NOTION_API_KEY` 與 `FINAL_PITCHING_DATABASE_ID` 再執行：
+>   ```bash
+>   NOTION_API_KEY=<real_token> FINAL_PITCHING_DATABASE_ID=4479c8b2-debf-8142-a293-c49c4623244b \
+>   PARTICIPANT_ONBOARDING_SIGNING_SECRET=<secret> \
+>   node scripts/create-final-pitching-invites.mjs --out /tmp/final-pitching-invites.md
+>   ```
 
 ### 確認無誤後批次透過 Resend 寄送電郵（會 CC `info@hinfinityhk.com`）
 ```bash
-node scripts/create-final-pitching-invites.mjs --send-emails
+RESEND_API_KEY=<real_resend_key> node scripts/create-final-pitching-invites.mjs --roster /tmp/final-pitching-roster.json --send-emails
 ```
 
 連結預設有效期至 `2027-03-31`，但 **2027-02-01 23:59 (HKT)** 後表單會自動鎖定為唯讀模式，API 強制回傳 HTTP 410 拒絕修改。

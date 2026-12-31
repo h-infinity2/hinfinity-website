@@ -2,7 +2,11 @@
 // Staff-only: generate signed Final Pitching availability links dynamically from Notion.
 // Never commit generated links or participant contact details into git.
 //
-// Dry-run (default, prints summary & links to stdout):
+// Dry-run using a local roster JSON (no NOTION_API_KEY needed):
+//   PARTICIPANT_ONBOARDING_SIGNING_SECRET=... \
+//   node scripts/create-final-pitching-invites.mjs --roster /tmp/final-pitching-roster.json --out /tmp/final-pitching-invites.md
+//
+// Dry-run directly from Notion API (requires real NOTION_API_KEY, not Vercel "[SENSITIVE]"):
 //   NOTION_API_KEY=... FINAL_PITCHING_DATABASE_ID=... PARTICIPANT_ONBOARDING_SIGNING_SECRET=... \
 //   node scripts/create-final-pitching-invites.mjs
 //
@@ -25,10 +29,15 @@ function getArgValue(flag) {
 }
 
 const sendEmails = process.argv.includes("--send-emails");
+const rosterPath = getArgValue("--roster");
 const outPath = getArgValue("--out");
 const expiryDate = getArgValue("--expiry") || "2027-03-31";
 const siteBase = (process.env.NEXT_PUBLIC_SITE_URL || "https://hinfinityhk.com").replace(/\/$/, "");
-const deadlineText = process.env.FINAL_PITCHING_DEADLINE || "2027-02-01T23:59:59+08:00";
+const rawDeadline = process.env.FINAL_PITCHING_DEADLINE?.trim();
+const deadlineText =
+  rawDeadline && rawDeadline !== "[SENSITIVE]" && Number.isFinite(Date.parse(rawDeadline))
+    ? rawDeadline
+    : "2027-02-01T23:59:59+08:00";
 
 const notionKey = process.env.NOTION_API_KEY?.trim();
 const databaseId = process.env.FINAL_PITCHING_DATABASE_ID?.trim();
@@ -38,9 +47,19 @@ const signingSecret = (
   ""
 ).trim();
 
-if (!notionKey) throw new Error("NOTION_API_KEY is required.");
-if (!databaseId) throw new Error("FINAL_PITCHING_DATABASE_ID is required.");
-if (signingSecret.length < 32) {
+if (!rosterPath) {
+  if (!notionKey || notionKey === "[SENSITIVE]") {
+    throw new Error(
+      'NOTION_API_KEY is missing or still set to Vercel placeholder "[SENSITIVE]". Replace it with the real token or pass --roster <json-path>.'
+    );
+  }
+  if (!databaseId || databaseId === "[SENSITIVE]") {
+    throw new Error(
+      'FINAL_PITCHING_DATABASE_ID is missing or still set to Vercel placeholder "[SENSITIVE]". Provide the database ID or pass --roster <json-path>.'
+    );
+  }
+}
+if (signingSecret.length < 32 || signingSecret === "[SENSITIVE]") {
   throw new Error("FINAL_PITCHING_SIGNING_SECRET (or PARTICIPANT_ONBOARDING_SIGNING_SECRET) must be >= 32 characters.");
 }
 if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
@@ -193,16 +212,56 @@ async function sendInviteEmail(fellow, link, resendKey, sender) {
   }
 }
 
-async function main() {
-  const dataSourceId = await resolveDataSourceId();
-  const fellows = await fetchAllFellows(dataSourceId);
-  console.log(`Loaded ${fellows.length} fellows from Notion (mode: ${sendEmails ? "SEND EMAILS" : "DRY-RUN"}).`);
+async function loadRosterFromFile(path) {
+  const raw = await fs.readFile(path, "utf8");
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error("Roster JSON must be an array.");
+  const fellows = parsed.map((row) => {
+    const fellowId = String(row.fellowId || "").trim();
+    const pageId = String(row.pageId || "").trim();
+    const chineseName = String(row.chineseName || "").trim();
+    const englishName = String(row.englishName || "").trim();
+    const alias = String(row.alias || "").trim();
+    const group = String(row.group || "未分組").trim();
+    const email = String(row.email || "").trim();
+    const phone = String(row.phone || "").trim();
+    const status = String(row.status || "Pending").trim();
+    if (!fellowId || !pageId || !chineseName || !englishName || !email) {
+      throw new Error(`Invalid roster entry: ${JSON.stringify({ fellowId, chineseName, email })}`);
+    }
+    return { pageId, fellowId, chineseName, englishName, alias, group, email, phone, status };
+  });
+  fellows.sort((a, b) => a.fellowId.localeCompare(b.fellowId));
+  return fellows;
+}
 
+function buildWhatsAppMessage(fellow, link, displayDeadline) {
+  const greetingName =
+    fellow.alias && fellow.alias !== fellow.chineseName
+      ? `${fellow.chineseName}（${fellow.alias}）`
+      : fellow.chineseName;
+  return [
+    `Hi ${greetingName}，我哋現正統計 H Infinity Cohort 02 Final Pitching 的最佳日期。`,
+    `麻煩你透過以下專屬連結，揀選你 2027 年 3 月四個週末所有可以出席嘅 AM / PM 時段（共 16 節），亦可額外標記「⭐ 最優先」時段：`,
+    link,
+    `截止修改時間：${displayDeadline}（香港時間），截止前可重開同一條連結更新。此連結已綁定你個人資料，請勿轉寄 🙏`,
+  ].join("\n");
+}
+
+async function main() {
+  const fellows = rosterPath
+    ? await loadRosterFromFile(rosterPath)
+    : await fetchAllFellows(await resolveDataSourceId());
+  console.log(
+    `Loaded ${fellows.length} fellows from ${rosterPath ? `roster file (${rosterPath})` : "Notion API"} (mode: ${sendEmails ? "SEND EMAILS" : "DRY-RUN"}).`
+  );
+
+  const displayDeadline = formatHKT(deadlineText);
   const lines = [
     "# Final Pitching 專屬邀請連結（內部專用，切勿上傳 Git）",
     "",
     `- 連結有效期至：${expiryDate} 23:59 (HKT)`,
-    `- 調查修改截止：${formatHKT(deadlineText)} (HKT)`,
+    `- 調查修改截止：${displayDeadline} (HKT)`,
     `- 總人數：${fellows.length}`,
     "",
     "| Fellow ID | 姓名 | 組別 | Email | 電話 | 狀態 | 專屬連結 |",
@@ -211,9 +270,11 @@ async function main() {
 
   const resendKey = process.env.RESEND_API_KEY?.trim();
   const sender = process.env.APPLICATION_CONFIRMATION_FROM || "H Infinity <info@hinfinityhk.com>";
-  if (sendEmails && !resendKey) {
-    throw new Error("RESEND_API_KEY is required when using --send-emails.");
+  if (sendEmails && (!resendKey || resendKey === "[SENSITIVE]")) {
+    throw new Error("A real RESEND_API_KEY is required when using --send-emails.");
   }
+
+  const byGroup = new Map();
 
   for (const fellow of fellows) {
     const token = signToken({
@@ -230,9 +291,26 @@ async function main() {
       `| ${fellow.fellowId} | ${fellow.chineseName} | ${fellow.group} | ${fellow.email} | ${fellow.phone} | ${fellow.status} | ${link} |`
     );
 
+    const groupList = byGroup.get(fellow.group) || [];
+    groupList.push({ fellow, link });
+    byGroup.set(fellow.group, groupList);
+
     if (sendEmails) {
       await sendInviteEmail(fellow, link, resendKey, sender);
       console.log(`Sent invite to ${fellow.fellowId} (${fellow.email})`);
+    }
+  }
+
+  lines.push("", "---", "", "## 按組別整理｜WhatsApp 個人發送文案", "");
+  for (const [groupName, items] of byGroup.entries()) {
+    lines.push(`### ${groupName}（${items.length} 人）`, "");
+    for (const { fellow, link } of items) {
+      const label =
+        fellow.alias && fellow.alias !== fellow.chineseName
+          ? `${fellow.chineseName}（${fellow.alias}）`
+          : fellow.chineseName;
+      lines.push(`**${fellow.fellowId}｜${label}** · ${fellow.phone || "未填電話"} · ${fellow.email}`, "");
+      lines.push("```text", buildWhatsAppMessage(fellow, link, displayDeadline), "```", "");
     }
   }
 
