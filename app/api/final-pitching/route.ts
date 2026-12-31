@@ -52,6 +52,11 @@ const requestSchema = z.discriminatedUnion("action", [
     token: z.string().min(1).max(2000),
   }),
   z.object({
+    action: z.literal("lookup"),
+    email: z.string().trim().min(3).max(200),
+    phone: z.string().trim().min(6).max(40),
+  }),
+  z.object({
     action: z.literal("submit"),
     token: z.string().min(1).max(2000),
     availableSlots: z.array(z.string()).max(16),
@@ -60,6 +65,52 @@ const requestSchema = z.discriminatedUnion("action", [
     notes: z.string().max(1000).default(""),
   }),
 ]);
+
+const LOOKUP_WINDOW_MS = 60_000;
+const LOOKUP_MAX_ATTEMPTS = 10;
+const LOOKUP_TOKEN_TTL_SEC = 2 * 60 * 60;
+const lookupAttempts = new Map<string, number[]>();
+
+function isLookupRateLimited(request: Request): boolean {
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  const key = forwarded || realIp || "unknown";
+  const now = Date.now();
+  const recent = (lookupAttempts.get(key) || []).filter((ts) => now - ts < LOOKUP_WINDOW_MS);
+  if (recent.length >= LOOKUP_MAX_ATTEMPTS) {
+    lookupAttempts.set(key, recent);
+    return true;
+  }
+  recent.push(now);
+  lookupAttempts.set(key, recent);
+  if (lookupAttempts.size > 500) {
+    for (const [ip, timestamps] of lookupAttempts.entries()) {
+      const kept = timestamps.filter((ts) => now - ts < LOOKUP_WINDOW_MS);
+      if (kept.length === 0) lookupAttempts.delete(ip);
+      else lookupAttempts.set(ip, kept);
+    }
+  }
+  return false;
+}
+
+function normalizeHkPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("852")) {
+    return digits.slice(3);
+  }
+  if (digits.length > 8) {
+    return digits.slice(-8);
+  }
+  return digits;
+}
+
+function signInvite(invite: SignedInvite): string {
+  const secret = getSigningSecret();
+  if (!secret) throw new Error("Signing secret is not configured.");
+  const encoded = Buffer.from(JSON.stringify(invite), "utf8").toString("base64url");
+  const mac = crypto.createHmac("sha256", secret).update(encoded).digest("hex");
+  return `${encoded}.${mac}`;
+}
 
 function reject(error: string, status = 400) {
   return NextResponse.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
@@ -504,12 +555,98 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
-  const invite = verifyInvite(data.token);
-  if (!invite) return reject("邀請連結無效或已過期，請聯絡團隊取得最新連結。", 403);
-
   const deadlineIso = getFinalPitchingDeadline();
   const deadlineFormatted = formatHongKongDateTime(deadlineIso);
   const isClosed = isFinalPitchingClosed(Date.now(), deadlineIso);
+
+  if (data.action === "lookup") {
+    if (isLookupRateLimited(request)) {
+      return reject("嘗試次數過於頻繁，請稍候 1 分鐘後再試。", 429);
+    }
+    const emailParsed = z.email().safeParse(data.email.trim());
+    const normalizedPhone = normalizeHkPhone(data.phone);
+    if (!emailParsed.success || normalizedPhone.length !== 8) {
+      return reject("請輸入有效的登記電郵地址及 8 位香港手提電話號碼。");
+    }
+    const targetEmail = emailParsed.data.toLowerCase();
+
+    try {
+      const dataSourceId = await resolveDataSourceId();
+      const rows = await listAllFellowRows(dataSourceId);
+      const match = rows.find((row) => {
+        const rowEmail = (row.properties?.["Email"]?.email || "").trim().toLowerCase();
+        const rowPhone = normalizeHkPhone(row.properties?.["Phone"]?.phone_number || "");
+        return rowEmail === targetEmail && rowPhone.length === 8 && rowPhone === normalizedPhone;
+      });
+      if (!match) {
+        return reject("找不到符合的參加者紀錄，請確認輸入的登記電郵及 8 位手提電話與 Onboarding 登記資料一致。", 401);
+      }
+
+      const fellowId = readTextProp(match.properties?.["Fellow ID"]);
+      const chineseName = readTextProp(match.properties?.["Chinese Name"]);
+      const englishName = readTextProp(match.properties?.["English Name"]);
+      const alias = readTextProp(match.properties?.["Alias"]);
+      const group = match.properties?.["Group"]?.select?.name || "未分組";
+      const email = (match.properties?.["Email"]?.email || "").trim();
+      if (!fellowId || !chineseName || !englishName || !email) {
+        return reject("參加者資料尚未完整，請聯絡 H Infinity 團隊。", 500);
+      }
+
+      const sessionToken = signInvite({
+        fellowId,
+        pageId: match.id,
+        email,
+        chineseName,
+        englishName,
+        group,
+        exp: Math.floor(Date.now() / 1000) + LOOKUP_TOKEN_TTL_SEC,
+      });
+
+      const existingStatus = match.properties?.["Response Status"]?.select?.name || "Pending";
+      const existingAvailable = sortSlotsChronologically(
+        (match.properties?.["Available Slots"]?.multi_select || []).map((o) => o.name || "")
+      );
+      const existingPreferred = sortSlotsChronologically(
+        (match.properties?.["Preferred Slots"]?.multi_select || []).map((o) => o.name || "")
+      );
+      const existingNoneAvailable = match.properties?.["None Available"]?.checkbox === true;
+      const existingNotes = readTextProp(match.properties?.["Notes"]);
+      const existingSubmittedAt = match.properties?.["Last Submitted At"]?.date?.start || null;
+
+      return NextResponse.json(
+        {
+          valid: true,
+          token: sessionToken,
+          fellow: {
+            fellowId,
+            chineseName,
+            englishName,
+            alias,
+            group,
+            email,
+          },
+          deadline: deadlineIso,
+          deadlineFormatted,
+          isClosed,
+          existing: {
+            status: existingStatus,
+            availableSlots: existingAvailable,
+            preferredSlots: existingPreferred,
+            noneAvailable: existingNoneAvailable,
+            notes: existingNotes,
+            lastSubmittedAt: existingSubmittedAt,
+          },
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    } catch (error) {
+      console.error("Final Pitching lookup error", error instanceof Error ? error.message : "unknown");
+      return reject("暫時未能核對參加者資料，請稍後再試或聯絡 H Infinity 團隊。", 500);
+    }
+  }
+
+  const invite = verifyInvite(data.token);
+  if (!invite) return reject("邀請連結無效或已過期，請聯絡團隊取得最新連結。", 403);
 
   try {
     const dataSourceId = await resolveDataSourceId();

@@ -41,7 +41,12 @@ const DEMO_FELLOW: FellowInfo = {
 export function FinalPitchingForm() {
   const [token, setToken] = useState("");
   const [demo, setDemo] = useState(false);
-  const [status, setStatus] = useState<"loading" | "invalid" | "ready" | "submitted">("loading");
+  const [status, setStatus] = useState<"loading" | "lookup" | "invalid" | "ready" | "submitted">("loading");
+  const [enteredViaLookup, setEnteredViaLookup] = useState(false);
+  const [lookupEmail, setLookupEmail] = useState("");
+  const [lookupPhone, setLookupPhone] = useState("");
+  const [lookupError, setLookupError] = useState("");
+  const [lookupBusy, setLookupBusy] = useState(false);
   const [fellow, setFellow] = useState<FellowInfo | null>(null);
   const [deadlineFormatted, setDeadlineFormatted] = useState(
     formatHongKongDateTime(DEFAULT_FINAL_PITCHING_DEADLINE)
@@ -63,9 +68,14 @@ export function FinalPitchingForm() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("demo") === "1") {
       const closedPreview = params.get("closed") === "1";
+      const lookupPreview = params.get("lookup") === "1";
       setDemo(true);
-      setFellow(DEMO_FELLOW);
       setIsClosed(closedPreview);
+      if (lookupPreview) {
+        setStatus("lookup");
+        return;
+      }
+      setFellow(DEMO_FELLOW);
       if (closedPreview) {
         setExistingStatus("Submitted");
         setAvailableSlots(["3/13 (Sat) PM", "3/14 (Sun) PM", "3/20 (Sat) PM"]);
@@ -81,7 +91,12 @@ export function FinalPitchingForm() {
     const supplied = new URLSearchParams(rawHash).get("token") || "";
     window.history.replaceState(null, "", window.location.pathname);
 
-    if (!supplied || supplied.length > 2000) {
+    if (!supplied) {
+      setStatus("lookup");
+      return;
+    }
+
+    if (supplied.length > 2000) {
       setStatus("invalid");
       return;
     }
@@ -241,11 +256,185 @@ export function FinalPitchingForm() {
     }
   }
 
+  function applyCheckedData(data: {
+    token?: string;
+    fellow: FellowInfo;
+    deadlineFormatted?: string;
+    isClosed?: boolean;
+    existing?: SavedSummary;
+  }) {
+    if (data.token) setToken(data.token);
+    setFellow(data.fellow);
+    if (data.deadlineFormatted) setDeadlineFormatted(data.deadlineFormatted);
+    setIsClosed(Boolean(data.isClosed));
+    const existing = data.existing;
+    setExistingStatus(existing?.status || "Pending");
+    setAvailableSlots(sortSlotsChronologically(existing?.availableSlots || []));
+    setPreferredSlots(sortSlotsChronologically(existing?.preferredSlots || []));
+    setNoneAvailable(Boolean(existing?.noneAvailable));
+    setNotes(existing?.notes || "");
+    setLastSubmittedAt(existing?.lastSubmittedAt || null);
+    setError("");
+    setStatus("ready");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function handleLookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (lookupBusy) return;
+    setLookupError("");
+
+    const email = lookupEmail.trim();
+    const phone = lookupPhone.trim();
+    if (!email || !phone) {
+      setLookupError("請同時輸入你的登記電郵地址及 8 位手提電話號碼。");
+      return;
+    }
+
+    if (demo) {
+      setEnteredViaLookup(true);
+      applyCheckedData({ fellow: DEMO_FELLOW, isClosed });
+      return;
+    }
+
+    setLookupBusy(true);
+    try {
+      const response = await fetch("/api/final-pitching", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "lookup", email, phone }),
+        cache: "no-store",
+      });
+      const result = await response.json();
+      if (!response.ok || !result.valid || !result.fellow || !result.token) {
+        setLookupError(result.error || "找不到符合的參加者紀錄，請核對後再試。");
+        return;
+      }
+      setEnteredViaLookup(true);
+      applyCheckedData(result);
+    } catch {
+      setLookupError("暫時未能連線核對資料，請稍後再試。");
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
+  function switchParticipant() {
+    setToken("");
+    setFellow(null);
+    setEnteredViaLookup(false);
+    setExistingStatus("Pending");
+    setAvailableSlots([]);
+    setPreferredSlots([]);
+    setNoneAvailable(false);
+    setNotes("");
+    setLastSubmittedAt(null);
+    setError("");
+    setLookupError("");
+    setReceiptInfo(null);
+    setStatus("lookup");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   if (status === "loading") {
     return (
       <section className={styles.center}>
-        <p>正在驗證你的個人專屬連結…</p>
+        <p>正在驗證你的參加者資料…</p>
       </section>
+    );
+  }
+
+  if (status === "lookup") {
+    return (
+      <div className={styles.wrap}>
+        {demo && (
+          <div className={styles.demoBanner} role="status">
+            <strong>DEMO MODE｜身份核實頁預覽</strong>
+            <p>輸入任何示範電郵及電話即可繼續預覽表單，不會查詢或寫入真實資料。</p>
+          </div>
+        )}
+
+        <header className={styles.hero}>
+          <span className={styles.kicker}>H INFINITY / COHORT 02 / FINAL PITCHING</span>
+          <h1>
+            Final Pitching 日期協調，
+            <br />
+            <strong>請選擇你的可出席時段。</strong>
+          </h1>
+          <p>
+            為保障參加者資料，請輸入你於 Participant Onboarding 登記的
+            <strong>電郵地址</strong>及<strong>手提電話號碼</strong>以核對身份。
+          </p>
+          <div className={styles.heroMeta}>
+            <span className={isClosed ? styles.badgeClosed : styles.badgeOpen}>
+              {isClosed ? `已於 ${deadlineFormatted} 截止（唯讀模式）` : `修改截止：${deadlineFormatted}（HKT）`}
+            </span>
+          </div>
+        </header>
+
+        <div className={styles.panel}>
+          <form onSubmit={handleLookup} className={styles.lookupForm} noValidate>
+            <div className={styles.lookupHead}>
+              <span className={styles.stepTag}>01 / IDENTITY VERIFICATION</span>
+              <h2>核對參加者身份</h2>
+              <p className={styles.hint}>
+                兩項資料須同時吻合方可進入；驗證後如先前已提交，系統會自動載入你上次的選擇。
+              </p>
+            </div>
+
+            <div className={styles.lookupGrid}>
+              <label className={styles.field} htmlFor="fp-lookup-email">
+                <span>
+                  登記電郵地址 Email <b>*</b>
+                </span>
+                <input
+                  id="fp-lookup-email"
+                  type="email"
+                  autoComplete="email"
+                  inputMode="email"
+                  value={lookupEmail}
+                  onChange={(event) => setLookupEmail(event.target.value)}
+                  placeholder="例如：name@example.com"
+                  required
+                />
+              </label>
+
+              <label className={styles.field} htmlFor="fp-lookup-phone">
+                <span>
+                  登記手提電話 Phone <b>*</b>
+                </span>
+                <input
+                  id="fp-lookup-phone"
+                  type="tel"
+                  autoComplete="tel"
+                  inputMode="tel"
+                  value={lookupPhone}
+                  onChange={(event) => setLookupPhone(event.target.value)}
+                  placeholder="例如：9123 4567（8 位數字）"
+                  required
+                />
+              </label>
+            </div>
+
+            {lookupError && (
+              <p className={styles.error} role="alert">
+                {lookupError}
+              </p>
+            )}
+
+            <div className={styles.actions}>
+              <span className={styles.footerHint}>
+                如忘記當時登記的資料，請聯絡 <a href="mailto:info@hinfinityhk.com">info@hinfinityhk.com</a>。
+              </span>
+              <button type="submit" className={styles.primary} disabled={lookupBusy}>
+                {lookupBusy ? "核對中…" : "核對身份並繼續 →"}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <p className={styles.footer}>H Infinity Cohort 02 · Hong Kong Culture Limited · PARTICIPANT ONLY</p>
+      </div>
     );
   }
 
@@ -255,9 +444,21 @@ export function FinalPitchingForm() {
         <span className={styles.kicker}>LINK INVALID OR EXPIRED</span>
         <h1>邀請連結無效或已過期。</h1>
         <p>
-          請使用 H Infinity 團隊發送予你本人的專屬連結。如有需要，請聯絡{" "}
+          你可以改用登記電郵及手提電話核對身份繼續填寫，或聯絡{" "}
           <a href="mailto:info@hinfinityhk.com">info@hinfinityhk.com</a>。
         </p>
+        <div className={styles.centerAction}>
+          <button
+            type="button"
+            className={styles.primary}
+            onClick={() => {
+              setLookupError("");
+              setStatus("lookup");
+            }}
+          >
+            改用電郵及手提電話核對進入 →
+          </button>
+        </div>
       </section>
     );
   }
@@ -398,7 +599,9 @@ export function FinalPitchingForm() {
       <div className={styles.panel}>
         <section className={styles.identityCard} aria-label="參加者資料">
           <div>
-            <span className={styles.identityLabel}>個人專屬連結</span>
+            <span className={styles.identityLabel}>
+              {enteredViaLookup ? "已核對參加者身份" : "個人專屬連結"}
+            </span>
             <h2>
               {fellow.chineseName}
               {fellow.alias && fellow.alias !== fellow.chineseName ? ` (${fellow.alias})` : ""}
@@ -427,6 +630,11 @@ export function FinalPitchingForm() {
             </span>
             {submittedTimeLabel && (
               <small className={styles.lastSaved}>上次提交：{submittedTimeLabel}</small>
+            )}
+            {enteredViaLookup && (
+              <button type="button" className={styles.linkBtn} onClick={switchParticipant}>
+                切換參加者
+              </button>
             )}
           </div>
         </section>
